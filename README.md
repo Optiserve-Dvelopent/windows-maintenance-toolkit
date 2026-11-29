@@ -74,6 +74,3 @@ windows-maintenance-toolkit/
 ## Protokoll
 
 Pro Sitzung wird unter `logs/cleanup-YYYYMMDD.log` protokolliert. Das Log enthält Pfade, Ergebnisse, übersprungene/gesperrte Dateien und Fehler. Logs können Pfad- und Systeminformationen enthalten.
-
-
-
