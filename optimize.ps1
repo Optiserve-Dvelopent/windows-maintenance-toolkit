@@ -51,236 +51,90 @@ function Format-DataSize {
     return ("{0:N2} {1}" -f $Bytes, $units[$unitIndex])
 }
 function Invoke-Cleanup {
-
     Clear-Host
+    Write-Host '========================================' -ForegroundColor Cyan
+    Write-Host ' Clean Up – Vorschau' -ForegroundColor Cyan
+    Write-Host '========================================' -ForegroundColor Cyan
+    Write-Host ''
 
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        " Clean Up" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host ""
-
-    Write-AppLog "Cleanup gestartet."
-
-    $tempPaths = @(
-        $env:TEMP,
-        "$env:WINDIR\Temp"
-    )
-
-    $cleanupTargets = @()
-    $fileCount = [long]0
-    $estimatedBytes = [double]0
-
-    foreach ($path in $tempPaths) {
-
-        if (-not (Test-Path $path)) {
-
-            Write-AppLog `
-                "Temp-Pfad nicht gefunden: $path" `
-                "WARNING"
-
-            continue
-        }
-
-        $cleanupTargets += $path
-
-        Get-ChildItem `
-            -Path $path `
-            -File `
-            -Recurse `
-            -Force `
-            -ErrorAction SilentlyContinue | ForEach-Object {
-
-            $fileCount++
-            $estimatedBytes += $_.Length
+    $targets = @(Get-CleanupTargets)
+    foreach ($target in $targets) {
+        if (Test-Path -LiteralPath $target.Path) {
+            $size = Get-TargetSize -Path $target.Path
+            $fileCount = 0
+            if ((Get-Item -LiteralPath $target.Path -Force).PSIsContainer) {
+                $fileCount = @(Get-ChildItem -LiteralPath $target.Path -File -Force -Recurse -ErrorAction SilentlyContinue).Count
+            } else { $fileCount = 1 }
+            Write-Host ('[{0}] {1,-38} {2,8} Dateien  {3,10}' -f $target.Id,$target.Name,$fileCount,(Format-Bytes $size))
+        } else {
+            Write-Host ('[{0}] {1,-38} nicht vorhanden' -f $target.Id,$target.Name) -ForegroundColor DarkGray
         }
     }
+    Write-Host '[A] Alle vorhandenen Cache- und Dump-Ziele'
+    Write-Host '[R] Papierkorb (separate Bestätigung)'
+    Write-Host '[0] Zurück'
+    Write-Host ''
+    Write-Host 'Hinweis: DNS-Cache wird über den eigenen Menüpunkt geleert.' -ForegroundColor DarkGray
+    Write-ToolkitLog 'Cleanup-Vorschau angezeigt.'
 
-    Write-Host `
-        "Vorschau temporärer Dateien" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        "Gefunden: $fileCount Dateien" `
-        -ForegroundColor Yellow
-
-    Write-Host `
-        "Geschätzter Speichergewinn: $(Format-DataSize $estimatedBytes)" `
-        -ForegroundColor Yellow
-
-    Write-AppLog `
-        "Cleanup-Vorschau: $fileCount Dateien, geschätzter Speichergewinn $(Format-DataSize $estimatedBytes)."
-
-    Write-Host ""
-    $confirmation = Read-Host "Temporäre Dateien jetzt löschen? (J/N)"
-
-    if ($confirmation -notmatch '^(j|ja|y|yes)$') {
-
-        Write-Host "Cleanup abgebrochen. Es wurden keine Änderungen vorgenommen." -ForegroundColor DarkYellow
-        Write-AppLog "Cleanup nach Vorschau abgebrochen." "WARNING"
-        Write-Host ""
-        Read-Host "Enter drücken"
+    $before = Get-FreeSpaceSnapshot
+    Write-Host ''
+    Write-Host 'Freier Speicher vor der Bereinigung:' -ForegroundColor Cyan
+    foreach ($drive in ($before.Keys | Sort-Object)) {
+        Write-Host ('  {0}: {1}' -f $drive,(Format-Bytes $before[$drive]))
+    }
+    $selection = (Read-Host 'Ziel(e) wählen (z. B. 1,2 oder A)').Trim().ToUpperInvariant()
+    if ($selection -eq '0' -or [string]::IsNullOrWhiteSpace($selection)) {
+        Write-ToolkitLog 'Cleanup abgebrochen; keine Änderungen vorgenommen.' 'WARNING'
         return
     }
 
-    Write-AppLog "Cleanup nach Vorschau bestätigt."
-
-    foreach ($path in $cleanupTargets) {
-
-        Write-Host `
-            "Bereinige: $path" `
-            -ForegroundColor Yellow
-
-        Write-AppLog `
-            "Bereinige: $path"
-
-        $items = Get-ChildItem `
-            -Path $path `
-            -Force `
-            -ErrorAction SilentlyContinue
-
-        $removed = 0
-        $failed = 0
-
-        foreach ($item in $items) {
-
-            try {
-
-                Remove-Item `
-                    -Path $item.FullName `
-                    -Recurse `
-                    -Force `
-                    -ErrorAction Stop
-
-                $removed++
-            }
-            catch {
-
-                $failed++
-
-                Write-AppLog `
-                    "Datei konnte nicht entfernt werden: $($item.FullName)" `
-                    "WARNING"
-            }
+    $selected = @()
+    if ($selection -eq 'A') {
+        $selected = @($targets | Where-Object { Test-Path -LiteralPath $_.Path })
+    } else {
+        foreach ($id in ($selection -split '[,; ]+' | Where-Object { $_ })) {
+            $target = $targets | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+            if ($target -and (Test-Path -LiteralPath $target.Path)) { $selected += $target }
+            elseif ($id -ne 'R') { Write-Host "Ungültiges oder nicht verfügbares Ziel: $id" -ForegroundColor DarkYellow }
         }
+    }
 
-        Write-Host `
-            "Entfernt: $removed" `
-            -ForegroundColor Green
+    if ($selected.Count -eq 0 -and $selection -ne 'R') {
+        Write-Host 'Keine verfügbaren Ziele ausgewählt.' -ForegroundColor Yellow
+        return
+    }
 
-        Write-AppLog `
-            "Entfernt aus $path : $removed Dateien."
-
-        if ($failed -gt 0) {
-
-            Write-Host `
-                "Übersprungen: $failed" `
-                -ForegroundColor DarkYellow
-
-            Write-AppLog `
-                "Übersprungen: $failed Dateien." `
-                "WARNING"
+    foreach ($target in $selected) {
+        if ($script:DryRun) {
+            $null = Invoke-PathCleanup -Target $target -DryRun
+            continue
         }
-
-        Write-Host ""
+        if (Confirm-ToolkitAction ("{0} bereinigen?" -f $target.Name)) {
+            $null = Invoke-PathCleanup -Target $target
+        } else {
+            Write-ToolkitLog "Bereinigung abgebrochen: $($target.Name)" 'WARNING'
+        }
     }
 
-    # --------------------------------------------------------
-    # Papierkorb
-    # --------------------------------------------------------
-
-    Write-Host `
-        "Leere Papierkorb..." `
-        -ForegroundColor Yellow
-
-    Write-AppLog `
-        "Papierkorb wird geleert."
-
-    try {
-
-        Clear-RecycleBin `
-            -Force `
-            -ErrorAction Stop
-
-        Write-Host `
-            "Papierkorb geleert." `
-            -ForegroundColor Green
-
-        Write-AppLog `
-            "Papierkorb erfolgreich geleert." `
-            "SUCCESS"
-    }
-    catch {
-
-        Write-Host `
-            "Papierkorb konnte nicht geleert werden." `
-            -ForegroundColor DarkYellow
-
-        Write-AppLog `
-            "Papierkorb konnte nicht geleert werden." `
-            "WARNING"
+    if ($selection -eq 'R' -or ($selection -match '(^|[,; ])R($|[,; ])')) {
+        $null = Invoke-RecycleBinCleanup -DryRun:$script:DryRun
     }
 
-    # --------------------------------------------------------
-    # DNS Cache
-    # --------------------------------------------------------
-
-    Write-Host ""
-
-    Write-Host `
-        "Leere DNS-Cache..." `
-        -ForegroundColor Yellow
-
-    Write-AppLog `
-        "DNS-Cache wird geleert."
-
-    try {
-
-        Clear-DnsClientCache `
-            -ErrorAction Stop
-
-        Write-Host `
-            "DNS-Cache geleert." `
-            -ForegroundColor Green
-
-        Write-AppLog `
-            "DNS-Cache erfolgreich geleert." `
-            "SUCCESS"
-    }
-    catch {
-
-        Write-Host `
-            "DNS-Cache konnte nicht geleert werden." `
-            -ForegroundColor DarkYellow
-
-        Write-AppLog `
-            "DNS-Cache konnte nicht geleert werden." `
-            "WARNING"
-    }
-
-    Write-Host ""
-
-    Write-Host `
-        "Cleanup abgeschlossen." `
-        -ForegroundColor Green
-
-    Write-AppLog `
-        "Cleanup abgeschlossen." `
-        "SUCCESS"
-
-    Write-Host ""
-    Read-Host "Enter drücken"
+    if (-not $script:DryRun) {
+        $after = Get-FreeSpaceSnapshot
+        Write-Host ''
+        Write-Host 'Freier Speicherplatz:' -ForegroundColor Cyan
+        foreach ($drive in ($after.Keys | Sort-Object)) {
+            $delta = [int64]0
+            if ($before.ContainsKey($drive)) { $delta = $after[$drive] - $before[$drive] }
+            Write-Host ('  {0}: {1} (Änderung: {2})' -f $drive,(Format-Bytes $after[$drive]),(Format-Bytes $delta))
+        }
+    } else { Write-Status 'Trockenlauf aktiv: Es wurden keine Dateien gelöscht.' 'Warning' }
+    Write-ToolkitLog 'Cleanup-Vorgang abgeschlossen.' 'SUCCESS'
+    Write-Host ''
+    Read-Host 'Enter zum Fortfahren' | Out-Null
 }
-
-# ============================================================
 # 3. DNS Cache
 # ============================================================
 
@@ -302,7 +156,7 @@ function Clear-DNSCache {
 
     Write-Host ""
 
-    Write-AppLog `
+    Write-ToolkitLog `
         "Manuelle DNS-Cache-Bereinigung gestartet."
 
     try {
@@ -314,7 +168,7 @@ function Clear-DNSCache {
             "DNS-Cache erfolgreich geleert." `
             -ForegroundColor Green
 
-        Write-AppLog `
+        Write-ToolkitLog `
             "DNS-Cache erfolgreich geleert." `
             "SUCCESS"
     }
@@ -324,7 +178,7 @@ function Clear-DNSCache {
             "DNS-Cache konnte nicht geleert werden." `
             -ForegroundColor Red
 
-        Write-AppLog `
+        Write-ToolkitLog `
             "DNS-Cache konnte nicht geleert werden: $($_.Exception.Message)" `
             "ERROR"
     }
@@ -355,7 +209,7 @@ function Invoke-ComponentCleanup {
 
     Write-Host ""
 
-    Write-AppLog `
+    Write-ToolkitLog `
         "Component Store Bereinigung gestartet."
 
     Write-Host `
@@ -375,7 +229,7 @@ function Invoke-ComponentCleanup {
             "Komponentenbereinigung abgeschlossen." `
             -ForegroundColor Green
 
-        Write-AppLog `
+        Write-ToolkitLog `
             "Component Store erfolgreich bereinigt." `
             "SUCCESS"
     }
@@ -387,7 +241,7 @@ function Invoke-ComponentCleanup {
             "DISM meldete einen Fehler. Exit Code: $LASTEXITCODE" `
             -ForegroundColor Red
 
-        Write-AppLog `
+        Write-ToolkitLog `
             "DISM Fehler. Exit Code: $LASTEXITCODE" `
             "ERROR"
     }
@@ -418,7 +272,7 @@ function Invoke-SystemRepair {
 
     Write-Host ""
 
-    Write-AppLog `
+    Write-ToolkitLog `
         "SFC Systemdateiprüfung gestartet."
 
     Write-Host `
@@ -437,7 +291,7 @@ function Invoke-SystemRepair {
             "Systemdateiprüfung abgeschlossen." `
             -ForegroundColor Green
 
-        Write-AppLog `
+        Write-ToolkitLog `
             "SFC erfolgreich abgeschlossen." `
             "SUCCESS"
     }
@@ -465,24 +319,28 @@ function Show-RunSummary {
 }
 
 function New-SystemRestorePoint {
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
+    param()
 
     Clear-Host
     Write-Host "Erstelle Systemwiederherstellungspunkt..." -ForegroundColor Yellow
 
     try {
 
-        Checkpoint-Computer `
-            -Description "Windows Maintenance Toolkit" `
-            -RestorePointType "MODIFY_SETTINGS" `
-            -ErrorAction Stop
+        if ($PSCmdlet.ShouldProcess('Windows-System', 'Systemwiederherstellungspunkt erstellen')) {
+            Checkpoint-Computer `
+                -Description "Windows Maintenance Toolkit" `
+                -RestorePointType "MODIFY_SETTINGS" `
+                -ErrorAction Stop
+        } else { return }
 
         Write-Host "Wiederherstellungspunkt wurde erstellt." -ForegroundColor Green
-        Write-AppLog "Systemwiederherstellungspunkt erstellt." "SUCCESS"
+        Write-ToolkitLog "Systemwiederherstellungspunkt erstellt." "SUCCESS"
     }
     catch {
 
         Write-Host "Wiederherstellungspunkt konnte nicht erstellt werden." -ForegroundColor DarkYellow
-        Write-AppLog "Wiederherstellungspunkt fehlgeschlagen: $($_.Exception.Message)" "WARNING"
+        Write-ToolkitLog "Wiederherstellungspunkt fehlgeschlagen: $($_.Exception.Message)" "WARNING"
     }
 
     Write-Host ""
@@ -499,12 +357,12 @@ function Restore-BalancedPowerPlan {
     if ($LASTEXITCODE -eq 0) {
 
         Write-Host "Ausgewogenes Energieprofil aktiviert." -ForegroundColor Green
-        Write-AppLog "Ausgewogenes Energieprofil wiederhergestellt." "SUCCESS"
+        Write-ToolkitLog "Ausgewogenes Energieprofil wiederhergestellt." "SUCCESS"
     }
     else {
 
         Write-Host "Energieprofil konnte nicht wiederhergestellt werden." -ForegroundColor Red
-        Write-AppLog "Wiederherstellung des Energieprofils fehlgeschlagen. Exit Code: $LASTEXITCODE" "ERROR"
+        Write-ToolkitLog "Wiederherstellung des Energieprofils fehlgeschlagen. Exit Code: $LASTEXITCODE" "ERROR"
     }
 
     Write-Host ""
@@ -533,12 +391,12 @@ function Enable-GameDVR {
         Set-ItemProperty -Path $gameDvr -Name "AppCaptureEnabled" -Type DWord -Value 1 -ErrorAction Stop
 
         Write-Host "Hintergrundaufnahme aktiviert." -ForegroundColor Green
-        Write-AppLog "Game DVR wieder aktiviert." "SUCCESS"
+        Write-ToolkitLog "Game DVR wieder aktiviert." "SUCCESS"
     }
     catch {
 
         Write-Host "Hintergrundaufnahme konnte nicht aktiviert werden." -ForegroundColor Red
-        Write-AppLog "Wiederherstellung von Game DVR fehlgeschlagen: $($_.Exception.Message)" "ERROR"
+        Write-ToolkitLog "Wiederherstellung von Game DVR fehlgeschlagen: $($_.Exception.Message)" "ERROR"
     }
 
     Write-Host ""
@@ -555,12 +413,12 @@ function Disable-StorageOptimization {
         Disable-StorageSense -ErrorAction Stop
 
         Write-Host "Speicheroptimierung deaktiviert." -ForegroundColor Green
-        Write-AppLog "Speicheroptimierung deaktiviert." "SUCCESS"
+        Write-ToolkitLog "Speicheroptimierung deaktiviert." "SUCCESS"
     }
     catch {
 
         Write-Host "Speicheroptimierung konnte nicht deaktiviert werden." -ForegroundColor DarkYellow
-        Write-AppLog "Deaktivierung der Speicheroptimierung fehlgeschlagen: $($_.Exception.Message)" "WARNING"
+        Write-ToolkitLog "Deaktivierung der Speicheroptimierung fehlgeschlagen: $($_.Exception.Message)" "WARNING"
     }
 
     Write-Host ""
@@ -617,7 +475,7 @@ function Show-DriveHealth {
         -ForegroundColor Cyan
 
     Write-Host ""
-    Write-AppLog "Laufwerksgesundheit wird abgefragt."
+    Write-ToolkitLog "Laufwerksgesundheit wird abgefragt."
 
     try {
 
@@ -636,7 +494,7 @@ function Show-DriveHealth {
     catch {
 
         Write-Host "Physische Laufwerke konnten nicht ermittelt werden." -ForegroundColor DarkYellow
-        Write-AppLog "Laufwerksgesundheit nicht verfügbar: $($_.Exception.Message)" "WARNING"
+        Write-ToolkitLog "Laufwerksgesundheit nicht verfügbar: $($_.Exception.Message)" "WARNING"
     }
 
     try {
@@ -668,10 +526,10 @@ function Show-DriveHealth {
     catch {
 
         Write-Host "SMART-Daten werden von diesem System oder Laufwerk nicht bereitgestellt." -ForegroundColor DarkYellow
-        Write-AppLog "SMART-Daten nicht verfügbar: $($_.Exception.Message)" "WARNING"
+        Write-ToolkitLog "SMART-Daten nicht verfügbar: $($_.Exception.Message)" "WARNING"
     }
 
-    Write-AppLog "Laufwerksgesundheit abgefragt." "SUCCESS"
+    Write-ToolkitLog "Laufwerksgesundheit abgefragt." "SUCCESS"
     Write-Host ""
     Read-Host "Enter drücken"
 }
@@ -692,86 +550,70 @@ function Write-GuiStatus {
 }
 
 function Invoke-GuiCleanup {
-
     param(
-        [Parameter(Mandatory = $true)]
-        [System.Windows.Forms.TextBox]$StatusBox,
-
-        [Parameter(Mandatory = $true)]
-        [System.Windows.Forms.Form]$Form
+        [Parameter(Mandatory = $true)][System.Windows.Forms.TextBox]$StatusBox,
+        [Parameter(Mandatory = $true)][System.Windows.Forms.Form]$Form
     )
 
-    $tempPaths = @($env:TEMP, "$env:WINDIR\Temp")
-    $cleanupTargets = @()
-    $fileCount = [long]0
-    $estimatedBytes = [double]0
-
-    foreach ($path in $tempPaths) {
-
-        if (Test-Path $path) {
-
-            $cleanupTargets += $path
-
-            Get-ChildItem -Path $path -File -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                $fileCount++
-                $estimatedBytes += $_.Length
-            }
-        }
-    }
-
-    $message = "Gefunden: $fileCount Dateien`r`nGeschätzter Speichergewinn: $(Format-DataSize $estimatedBytes)`r`n`r`nJetzt bereinigen?"
-    $answer = [System.Windows.Forms.MessageBox]::Show(
-        $Form,
-        $message,
-        "Clean Up – Vorschau",
-        [System.Windows.Forms.MessageBoxButtons]::YesNo,
-        [System.Windows.Forms.MessageBoxIcon]::Question
-    )
-
-    if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) {
-
-        Write-GuiStatus $StatusBox "Bereinigung abgebrochen; keine Änderungen vorgenommen."
+    $targets = @(Get-CleanupTargets | Where-Object { Test-Path -LiteralPath $_.Path })
+    if ($targets.Count -eq 0) {
+        Write-GuiStatus $StatusBox 'Keine bekannten Cleanup-Ziele vorhanden.'
         return
     }
 
-    $removed = 0
-    $failed = 0
+    [int64]$totalBytes = 0
+    $preview = New-Object System.Collections.Generic.List[string]
+    foreach ($target in $targets) {
+        $bytes = Get-TargetSize -Path $target.Path
+        $totalBytes += $bytes
+        $preview.Add(('{0}: {1}' -f $target.Name,(Format-Bytes $bytes)))
+    }
+    $modeText = if ($script:DryRun) { 'TROCKENLAUF – es werden keine Dateien gelöscht.' } else { 'Ausgewählte Cache- und Dump-Dateien werden gelöscht.' }
+    $message = "Vorschau:`r`n$($preview -join "`r`n")`r`n`r`nGeschätzte Gesamtmenge: $(Format-Bytes $totalBytes)`r`n$modeText`r`n`r`nFortfahren?"
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+        $Form,$message,'Clean Up – Vorschau',
+        [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Question
+    )
+    if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) {
+        Write-GuiStatus $StatusBox 'Bereinigung abgebrochen; keine Änderungen vorgenommen.'
+        Write-ToolkitLog 'GUI-Cleanup nach Vorschau abgebrochen.' 'WARNING'
+        return
+    }
 
-    foreach ($path in $cleanupTargets) {
+    $before = Get-FreeSpaceSnapshot
+    foreach ($drive in ($before.Keys | Sort-Object)) {
+        Write-GuiStatus $StatusBox ('Vorher {0} frei: {1}' -f $drive,(Format-Bytes $before[$drive]))
+    }
+    foreach ($target in $targets) {
+        $result = Invoke-PathCleanup -Target $target -DryRun:$script:DryRun
+        Write-GuiStatus $StatusBox ('{0}: {1} ({2})' -f $result.Name,$result.Status,(Format-Bytes $result.Bytes))
+    }
 
-        Get-ChildItem -Path $path -Force -ErrorAction SilentlyContinue | ForEach-Object {
+    if (-not $script:DryRun) {
+        $recycleAnswer = [System.Windows.Forms.MessageBox]::Show(
+            $Form,'Soll der Papierkorb endgültig geleert werden? Diese Aktion kann nicht rückgängig gemacht werden.',
+            'Papierkorb leeren?',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        )
+        if ($recycleAnswer -eq [System.Windows.Forms.DialogResult]::Yes) {
+            $result = Invoke-RecycleBinCleanup
+            Write-GuiStatus $StatusBox ('Papierkorb: {0}' -f $result.Status)
+        } else { Write-GuiStatus $StatusBox 'Papierkorb unverändert gelassen.' }
 
-            try {
-                Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction Stop
-                $removed++
-            }
-            catch {
-                $failed++
-            }
+        $after = Get-FreeSpaceSnapshot
+        foreach ($drive in ($after.Keys | Sort-Object)) {
+            $delta = [int64]0
+            if ($before.ContainsKey($drive)) { $delta = $after[$drive] - $before[$drive] }
+            Write-GuiStatus $StatusBox ('{0} frei: {1} (Änderung {2})' -f $drive,(Format-Bytes $after[$drive]),(Format-Bytes $delta))
         }
-    }
+    } else { Write-GuiStatus $StatusBox 'Trockenlauf beendet: Es wurden keine Dateien gelöscht.' }
 
-    try {
-        Clear-RecycleBin -Force -ErrorAction Stop
-        Write-GuiStatus $StatusBox "Papierkorb geleert."
-    }
-    catch {
-        Write-GuiStatus $StatusBox "Papierkorb konnte nicht vollständig geleert werden."
-    }
-
-    try {
-        Clear-DnsClientCache -ErrorAction Stop
-        Write-GuiStatus $StatusBox "DNS-Cache geleert."
-    }
-    catch {
-        Write-GuiStatus $StatusBox "DNS-Cache konnte nicht geleert werden."
-    }
-
-    Write-GuiStatus $StatusBox "Bereinigung abgeschlossen: $removed Einträge entfernt, $failed übersprungen."
-    Write-AppLog "GUI-Cleanup: $removed Einträge entfernt, $failed übersprungen." "SUCCESS"
+    Write-GuiStatus $StatusBox 'Cleanup abgeschlossen. DNS-Cache wurde nicht verändert.'
+    Write-ToolkitLog 'GUI-Cleanup abgeschlossen.' 'SUCCESS'
 }
-
-function Start-MaintenanceGui {
+function Show-MaintenanceGui {
 
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -975,13 +817,14 @@ do {
     Write-Host "[9] SMART-/Laufwerksgesundheit"
     Write-Host "[10] Wiederherstellung"
     Write-Host "[11] Grafische Oberfläche"
+    Write-Host ("[D] Trockenlauf umschalten (aktuell: {0})" -f $(if ($script:DryRun) { 'AN' } else { 'AUS' }))
     Write-Host "[0] Beenden"
 
     Write-Host ""
 
-    $choice = Read-Host "Auswahl"
+    $choice = (Read-Host "Auswahl").Trim().ToUpperInvariant()
 
-    Write-AppLog `
+    Write-ToolkitLog `
         "Menüauswahl: $choice"
 
     switch ($choice) {
@@ -1027,12 +870,17 @@ do {
         }
 
         "11" {
-            Start-MaintenanceGui
+            Show-MaintenanceGui
+        }
+
+        "D" {
+            $script:DryRun = -not $script:DryRun
+            Write-ToolkitLog "Trockenlauf umgeschaltet: $($script:DryRun)"
         }
 
         "0" {
 
-            Write-AppLog `
+            Write-ToolkitLog `
                 "Windows Maintenance Toolkit beendet." `
                 "SUCCESS"
 
@@ -1055,7 +903,7 @@ do {
                 "Ungültige Auswahl." `
                 -ForegroundColor Red
 
-            Write-AppLog `
+            Write-ToolkitLog `
                 "Ungültige Menüauswahl: $choice" `
                 "WARNING"
 
