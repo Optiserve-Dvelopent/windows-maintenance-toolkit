@@ -1,3 +1,5 @@
 ./logs/*
 logs/maintenance.log
-/logs/
+optimize.ps1.corrupt-backup
+optimize.ps1.pre-smart-backup
+*.pre-recovery-backup
