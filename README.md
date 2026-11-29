@@ -1,58 +1,37 @@
-# Windows Maintenance Toolkit
+﻿# Windows Cleanup Toolkit
 
-![GitHub Release](https://img.shields.io/github/v/release/Optiserve-Dvelopent/windows-maintenance-toolkit?display_name=release)
-![PowerShell CI](https://github.com/Optiserve-Dvelopent/windows-maintenance-toolkit/actions/workflows/powershell.yml/badge.svg)
-![Last Commit](https://img.shields.io/github/last-commit/Optiserve-Dvelopent/windows-maintenance-toolkit)
+Ein konservatives, interaktives PowerShell-Wartungswerkzeug für Windows 10 und 11. Es analysiert Laufwerke und entfernt auf Wunsch Windows- und Anwendungscaches. Persönliche Dateien wie Dokumente, Downloads und Fotos werden nicht als Bereinigungsziele verwendet.
 
-A lightweight PowerShell utility for routine Windows maintenance and cleanup. This project provides a menu-driven script that helps clean temporary files, clear cached data, repair system files, and apply a few common maintenance actions without relying on third-party optimizer software.
+## Funktionen
 
-## What this project does
+- Windows-Temp und Benutzer-Temp gezielt bereinigen
+- Windows Update Download-Cache bereinigen (Windows Update-Dienst wird bei Bedarf angehalten und anschließend wieder gestartet)
+- DirectX Shader Cache bereinigen
+- Windows Error Reports und bekannte Crash-Dump-Ordner bereinigen
+- Papierkorb optional und nach expliziter Rückfrage leeren
+- DISM Component Cleanup nach expliziter Rückfrage ausführen
+- Trockenlauf für alle löschenden Aktionen
+- Alle verfügbaren Fest-, Wechsel- und Netzlaufwerke anzeigen, große Dateien ab 1 GB finden und die 20 größten Ordner nach rekursiver Größe auflisten
+- Freien Speicher vor und nach dem Sammellauf anzeigen
+- Detailliertes Tages-Log und Sitzungszusammenfassung
 
-The script in `optimize.ps1` offers a simple interactive menu with these options:
+Es gibt keine Registry-Cleaner, Leistungs-Tweaks oder automatischen Änderungen an Systemkonfigurationen.
 
-- System information
-- Clean temporary files and recycle bin
-- Clear DNS cache
-- Clean the Windows component store with DISM
-- Run SFC to check system files
-- Switch to the High Performance power plan
-- Disable Game DVR background capture
-- Enable Storage Sense
-- Exit the tool
+## Voraussetzungen
 
-Each action is logged to `logs/maintenance.log`.
+- Windows 10 oder Windows 11
+- Windows PowerShell 5.1 oder PowerShell 7
+- Administratorrechte für Systemordner und DISM
 
-## Requirements
+## Start / Installation
 
-- Windows 10 or Windows 11
-- PowerShell 5.1 or newer
-- Administrator privileges
+Es ist keine Installation oder Drittsoftware erforderlich. Projektordner an einen gewünschten Ort kopieren und `Start-Cleanup.bat` doppelklicken. Windows zeigt die normale UAC-Abfrage, wenn noch keine Administratorrechte vorliegen.
 
-## Project structure
-
-```text
-    windows-maintenance-toolkit/
-     ├── optimize.ps1
-     ├── README.md
-     ├── LICENSE
-     ├── .gitignore
-     └── logs/               (created on first run)
-         └── maintenance.log
-```
-
-## Usage
-
-Open PowerShell as Administrator and run:
+Alternativ in PowerShell:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
-.\optimize.ps1
-```
-
-You can also run it directly without changing your session policy:
-
-```powershell
-powershell.exe -ExecutionPolicy Bypass -File ".\optimize.ps1"
+.\Start-Cleanup.ps1
 ```
 
 ## Included maintenance tasks
@@ -83,53 +62,40 @@ available. This check is read-only.
 Uses:
 
 ```powershell
-Clear-DnsClientCache
+.\optimize.ps1
 ```
 
-### Component store cleanup
+## Menü
 
-Runs:
+- **1** scannt alle verfügbaren Fest-, Wechsel- und Netzlaufwerke. Alle gefundenen Dateien ab 1 GB werden aufgelistet; die 20 größten Verzeichnisse werden mit Unterordnergrößen berechnet. Der Scan kann je nach Laufwerksgröße und Berechtigungen längere Zeit dauern.
+- **2–6** starten einzelne Bereinigungsgruppen.
+- **7** leert den Papierkorb nach Bestätigung.
+- **8** startet `DISM /Online /Cleanup-Image /StartComponentCleanup` nach Bestätigung. DISM kann einige Minuten laufen.
+- **9** führt die Datei-Cache-Aktionen gesammelt mit Einzelbestätigung aus und zeigt freien Speicher davor und danach.
+- **D** schaltet den Trockenlauf um. In diesem Modus werden Dateien nicht gelöscht; DISM und Papierkorb werden ebenfalls nicht ausgeführt.
+- **S** zeigt die bisherige Sitzungszusammenfassung.
 
-```powershell
-DISM.exe /Online /Cleanup-Image /StartComponentCleanup
+## Sicherheit und Grenzen
+
+Die Bereinigung löscht nur Inhalte bekannter temporärer Cache-, Fehlerbericht- und Dump-Pfade. Verzeichnisse selbst bleiben erhalten. Gesperrte Dateien werden protokolliert und übersprungen. Bei der Update-Cache-Bereinigung wird `wuauserv` nur dann gestoppt, wenn er zuvor lief, und danach wieder gestartet. Der Papierkorb ist eine endgültige Löschung. DISM verändert den Windows-Komponentenspeicher; beide Aktionen benötigen eine ausdrückliche Rückfrage.
+
+Die Ordneranalyse liest Verzeichnisinhalte rekursiv, folgt keinen absichtlichen Umwegen über Reparse Points, und zeigt wegen fehlender Leserechte eventuell unvollständige Werte. Die Analyse löscht nichts. Laufwerks- und Größenangaben sind Momentaufnahmen; während paralleler Systemaktivität können Werte abweichen.
+
+## Projektstruktur
+
+```text
+windows-maintenance-toolkit/
+├── Start-Cleanup.bat       # einfacher Start mit UAC-Elevation
+├── Start-Cleanup.ps1       # Elevation und Start
+├── optimize.ps1            # interaktives Menü
+├── modules/
+│   ├── Common.psm1         # Logging, Admin, Ausgabe, Speicherwerte
+│   ├── Cleanup.psm1        # sichere Zielpfade und Bereinigungsaktionen
+│   └── Analysis.psm1       # Laufwerks-, Datei- und Ordneranalyse
+├── logs/                   # wird bei erster Protokollierung angelegt
+└── README.md
 ```
 
-### System file validation
+## Protokoll
 
-Runs:
-
-```powershell
-sfc.exe /scannow
-```
-
-### Power plan
-
-Attempts to enable the High Performance power scheme using:
-
-```powershell
-powercfg /setactive SCHEME_MAX
-```
-
-### Game DVR
-
-Disables Game DVR capture settings in the current user profile.
-
-### Storage Sense
-
-Enables Windows Storage Sense if supported by the system.
-
-## Safety notes
-
-This tool is intentionally conservative and does not install third-party software or disable vital Windows protections. However, changing power settings, clearing caches, and cleaning system components can still affect system behavior. Review the script before running it on important or production systems.
-
-## License
-
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
-
-## Notes
-
-- The script creates the `logs` directory automatically if it does not exist.
-- Actions are written to a log file for troubleshooting and review.
-- The interface is menu-based and designed for interactive local maintenance tasks.
-
-![Repo Size](https://img.shields.io/github/repo-size/Optiserve-Dvelopent/windows-maintenance-toolkit)
+Pro Sitzung wird unter `logs/cleanup-YYYYMMDD.log` protokolliert. Das Log enthält Pfade, Ergebnisse, übersprungene/gesperrte Dateien und Fehler. Logs können Pfad- und Systeminformationen enthalten.

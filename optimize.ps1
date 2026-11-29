@@ -1,206 +1,31 @@
-﻿[Diagnostics.CodeAnalysis.SuppressMessageAttribute(
-    'PSAvoidUsingWriteHost',
-    '',
-    Justification = 'Interactive console script uses Write-Host for colored status output.'
-)]
+﻿[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost','',Justification='Interaktives Konsolenmenü mit farbiger Statusanzeige.')]
 param()
 
-# ============================================================
-# Windows Maintenance Toolkit v1.1
-# ============================================================
+$ErrorActionPreference = 'Continue'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Import-Module (Join-Path $root 'modules\Common.psm1') -Force
+Import-Module (Join-Path $root 'modules\Cleanup.psm1') -Force
+Import-Module (Join-Path $root 'modules\Analysis.psm1') -Force
 
-# ============================================================
-# Logging
-# ============================================================
-
-$scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$logDirectory = Join-Path $scriptRoot "logs"
-$logFile = Join-Path $logDirectory "maintenance.log"
-
-if (-not (Test-Path $logDirectory)) {
-    New-Item `
-        -Path $logDirectory `
-        -ItemType Directory `
-        -Force |
-    Out-Null
-}
-
-function Write-AppLog {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Message,
-
-        [ValidateSet("INFO", "SUCCESS", "WARNING", "ERROR")]
-        [string]$Level = "INFO"
-    )
-
-    $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    $entry = "[$timestamp] [$Level] $Message"
-
-    try {
-        Add-Content `
-            -Path $logFile `
-            -Value $entry `
-            -ErrorAction Stop
-    }
-    catch {
-        Write-Verbose "Logging fehlgeschlagen: $($_.Exception.Message)"
-    }
-}
-
-# ============================================================
-# Administratorprüfung
-# ============================================================
-
-$isAdmin = ([Security.Principal.WindowsPrincipal] `
-        [Security.Principal.WindowsIdentity]::GetCurrent()
-).IsInRole(
-    [Security.Principal.WindowsBuiltInRole]::Administrator
-)
-
-if (-not $isAdmin) {
-
-    Write-Host ""
-    Write-Host `
-        "Bitte PowerShell als Administrator starten." `
-        -ForegroundColor Red
-    Write-Host ""
-
+if (-not (Test-ToolkitAdministrator)) {
+    Write-Status 'Administratorrechte erforderlich. Das Startskript fordert sie automatisch an.' 'Error'
+    Write-Status 'Bitte Start-Cleanup.bat oder Start-Cleanup.ps1 verwenden.' 'Warning'
     exit 1
 }
 
-Write-AppLog `
-    "Windows Maintenance Toolkit gestartet." `
-    "INFO"
+Write-ToolkitLog 'Cleanup Toolkit gestartet.'
+$script:DryRun = $false
+$script:RunSummary = New-Object System.Collections.Generic.List[object]
 
-# ============================================================
-# Header
-# ============================================================
-
-Clear-Host
-
-Write-Host ""
-Write-Host `
-    "========================================" `
-    -ForegroundColor Cyan
-
-Write-Host `
-    " Windows Maintenance Toolkit v1.1" `
-    -ForegroundColor Cyan
-
-Write-Host `
-    "========================================" `
-    -ForegroundColor Cyan
-
-Write-Host ""
-
-# ============================================================
-# 1. Systeminformationen
-# ============================================================
-
-function Show-SystemInfo {
-
+function Show-Header {
     Clear-Host
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        " Systeminformationen" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host ""
-
-    Write-AppLog `
-        "Systeminformationen werden abgerufen."
-
-    try {
-
-        $os = Get-CimInstance Win32_OperatingSystem
-
-        $cpu = Get-CimInstance Win32_Processor |
-        Select-Object -First 1
-
-        $ram = [math]::Round(
-            $os.TotalVisibleMemorySize / 1MB,
-            1
-        )
-
-        $disk = Get-CimInstance Win32_LogicalDisk `
-            -Filter "DeviceID='C:'"
-
-        Write-Host "Windows: $($os.Caption)"
-        Write-Host "CPU:     $($cpu.Name)"
-        Write-Host "RAM:     $ram GB"
-
-        Write-AppLog `
-            "Windows: $($os.Caption)"
-
-        Write-AppLog `
-            "CPU: $($cpu.Name)"
-
-        Write-AppLog `
-            "RAM: $ram GB"
-
-        if ($disk) {
-
-            $freeSpace = [math]::Round(
-                $disk.FreeSpace / 1GB,
-                1
-            )
-
-            $totalSpace = [math]::Round(
-                $disk.Size / 1GB,
-                1
-            )
-
-            Write-Host `
-                "Storage: $freeSpace GB frei / $totalSpace GB"
-
-            Write-AppLog `
-                "Storage: $freeSpace GB frei / $totalSpace GB"
-        }
-        else {
-
-            Write-Host `
-                "Storage: C: konnte nicht ermittelt werden." `
-                -ForegroundColor DarkYellow
-
-            Write-AppLog `
-                "C: Speicher konnte nicht ermittelt werden." `
-                "WARNING"
-        }
-
-        Write-Host ""
-
-        Write-Host `
-            "Systeminformationen erfolgreich abgerufen." `
-            -ForegroundColor Green
-
-        Write-AppLog `
-            "Systeminformationen erfolgreich abgerufen." `
-            "SUCCESS"
-    }
-    catch {
-
-        Write-Host ""
-
-        Write-Host `
-            "Fehler beim Abrufen der Systeminformationen." `
-            -ForegroundColor Red
-
-        Write-AppLog `
-            "Fehler bei Systeminformationen: $($_.Exception.Message)" `
-            "ERROR"
-    }
-
-    Write-Host ""
-    Read-Host "Enter drücken"
+    Write-Host '============================================================' -ForegroundColor Cyan
+    Write-Host ' Windows Cleanup Toolkit  |  Windows 10/11' -ForegroundColor Cyan
+    Write-Host '============================================================' -ForegroundColor Cyan
+    $mode = if ($script:DryRun) { 'TROCKENLAUF – es wird nichts gelöscht' } else { 'Bereinigungsmodus' }
+    Write-Host ("Modus: {0}" -f $mode) -ForegroundColor $(if ($script:DryRun) {'Yellow'} else {'Green'})
+    Write-Host ("Log:   {0}" -f (Join-Path $root ('logs\cleanup-{0}.log' -f (Get-Date -Format 'yyyyMMdd')))) -ForegroundColor DarkGray
+    Write-Host ''
 }
 
 # ============================================================
@@ -616,232 +441,27 @@ function Invoke-SystemRepair {
             "SFC erfolgreich abgeschlossen." `
             "SUCCESS"
     }
+    Write-Host ''
+    if ($script:DryRun) { Write-Status 'Trockenlauf: Speicherplatz wurde nicht verändert.' 'Warning' }
     else {
-
-        Write-Host `
-            "SFC meldete einen Fehler oder ein Problem." `
-            -ForegroundColor DarkYellow
-
-        Write-AppLog `
-            "SFC Exit Code: $LASTEXITCODE" `
-            "WARNING"
-    }
-
-    Write-Host ""
-    Read-Host "Enter drücken"
-}
-
-# ============================================================
-# 6. Energieprofil
-# ============================================================
-
-function Set-HighPerformance {
-    [CmdletBinding(
-        SupportsShouldProcess = $true,
-        ConfirmImpact = 'Medium'
-    )]
-    param()
-
-    Clear-Host
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        " Energieprofil" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host ""
-
-    Write-AppLog `
-        "Energieprofil Höchstleistung wird aktiviert."
-
-    Write-Host `
-        "Aktiviere Höchstleistung..." `
-        -ForegroundColor Yellow
-
-    if ($PSCmdlet.ShouldProcess(
-            "Power scheme",
-            "Activate High Performance"
-        )) {
-
-        powercfg /setactive SCHEME_MAX
-
-        if ($LASTEXITCODE -eq 0) {
-
-            Write-Host ""
-
-            Write-Host `
-                "Höchstleistung aktiviert." `
-                -ForegroundColor Green
-
-            Write-AppLog `
-                "Höchstleistungsprofil aktiviert." `
-                "SUCCESS"
-        }
-        else {
-
-            Write-Host ""
-
-            Write-Host `
-                "Energieprofil konnte nicht aktiviert werden." `
-                -ForegroundColor Red
-
-            Write-AppLog `
-                "Höchstleistungsprofil konnte nicht aktiviert werden." `
-                "ERROR"
+        $after = Get-FreeSpaceSnapshot
+        Write-Status 'Speicherplatz nach Bereinigung:' 'Info'
+        foreach ($drive in ($after.Keys | Sort-Object)) {
+            $delta = [int64]0
+            if ($before.ContainsKey($drive)) { $delta = $after[$drive] - $before[$drive] }
+            Write-Host ("  {0} {1} frei (Veränderung {2})" -f $drive,(Format-Bytes $after[$drive]),(Format-Bytes $delta))
         }
     }
-
-    Write-Host ""
-    Read-Host "Enter drücken"
 }
-
-# ============================================================
-# 7. Game DVR
-# ============================================================
-
-function Disable-GameDVR {
-
-    Clear-Host
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        " Hintergrundaufnahme" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host ""
-
-    Write-AppLog `
-        "Game DVR Deaktivierung gestartet."
-
-    Write-Host `
-        "Deaktiviere Hintergrundaufnahme..." `
-        -ForegroundColor Yellow
-
-    $gameConfig = `
-        "HKCU:\System\GameConfigStore"
-
-    if (-not (Test-Path $gameConfig)) {
-
-        New-Item `
-            -Path $gameConfig `
-            -Force `
-            -ErrorAction SilentlyContinue |
-        Out-Null
+function Show-RunSummary {
+    if ($script:RunSummary.Count -eq 0) { return }
+    Write-Host ''
+    Write-Status 'Zusammenfassung dieser Sitzung' 'Info'
+    foreach ($item in $script:RunSummary) {
+        $amount = if ($item.Bytes -gt 0) { Format-Bytes $item.Bytes } else { '–' }
+        Write-Host ("  {0,-34} {1,-16} {2}" -f $item.Name,$item.Status,$amount)
     }
-
-    Set-ItemProperty `
-        -Path $gameConfig `
-        -Name "GameDVR_Enabled" `
-        -Type DWord `
-        -Value 0 `
-        -ErrorAction SilentlyContinue
-
-    $gameDvr = `
-        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
-
-    if (-not (Test-Path $gameDvr)) {
-
-        New-Item `
-            -Path $gameDvr `
-            -Force `
-            -ErrorAction SilentlyContinue |
-        Out-Null
-    }
-
-    Set-ItemProperty `
-        -Path $gameDvr `
-        -Name "AppCaptureEnabled" `
-        -Type DWord `
-        -Value 0 `
-        -ErrorAction SilentlyContinue
-
-    Write-Host ""
-
-    Write-Host `
-        "Hintergrundaufnahme deaktiviert." `
-        -ForegroundColor Green
-
-    Write-AppLog `
-        "Game DVR erfolgreich deaktiviert." `
-        "SUCCESS"
-
-    Write-Host ""
-    Read-Host "Enter drücken"
-}
-
-# ============================================================
-# 8. Speicheroptimierung
-# ============================================================
-
-function Enable-StorageOptimization {
-
-    Clear-Host
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        " Speicheroptimierung" `
-        -ForegroundColor Cyan
-
-    Write-Host `
-        "========================================" `
-        -ForegroundColor Cyan
-
-    Write-Host ""
-
-    Write-AppLog `
-        "Speicheroptimierung wird aktiviert."
-
-    Write-Host `
-        "Speicheroptimierung wird aktiviert..." `
-        -ForegroundColor Yellow
-
-    try {
-
-        Enable-StorageSense `
-            -ErrorAction Stop
-
-        Write-Host ""
-
-        Write-Host `
-            "Speicheroptimierung aktiviert." `
-            -ForegroundColor Green
-
-        Write-AppLog `
-            "Speicheroptimierung erfolgreich aktiviert." `
-            "SUCCESS"
-    }
-    catch {
-
-        Write-Host ""
-
-        Write-Host `
-            "Speicheroptimierung konnte nicht aktiviert werden." `
-            -ForegroundColor DarkYellow
-
-        Write-AppLog `
-            "Speicheroptimierung fehlgeschlagen: $($_.Exception.Message)" `
-            "WARNING"
-    }
-
-    Write-Host ""
-    Read-Host "Enter drücken"
+    Write-ToolkitLog ("Sitzungszusammenfassung: {0} Aktionen." -f $script:RunSummary.Count)
 }
 
 function New-SystemRestorePoint {
